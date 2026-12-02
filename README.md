@@ -40,6 +40,15 @@ options:
 ```
 
 
+## Run gp_diff
+
+gp_diff creates an html with formula changed between two tags; run it with:
+
+```bash
+python3 gp_diff.py --tag0 v0.8.0 --tag1 v0.8.1
+```
+
+
 ## License
 
 This software is licensed with [Apache License 2.0](LICENSE).
