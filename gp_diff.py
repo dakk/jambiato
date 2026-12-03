@@ -150,18 +150,38 @@ def extract_equations(gp_dir: str) -> list:
                         "body": r["tex"], "section": r["section"],
                         "section_title": r["section_title"]})
                         
+    # unlabeled: one entry per unlabeled jambiato row, so multi-row
+    # align/gather environments are split into individually numbered
+    # equations exactly like in the published PDF; each row is attributed
+    # to the environment that contains it. Envs that produced no jambiato
+    # row at all (e.g. align*/multline*, which jambiato skips) fall back to
+    # a single env-level entry.
     pool = [r for r in rows if not r["label"]]
-    for e in envs:
-        if e["labels"]:
+    envs_hit = set()
+    for r in pool:
+        nb = norm(r["tex"])
+        home = None
+        if nb[:60]:
+            for ei, e in enumerate(envs):
+                if e["labels"]:
+                    continue
+                if nb[:60] in norm(e["body"]):
+                    home = ei
+                    break
+        if home is None:
+            eqs.append({"label": None, "number": r["number"], "env": "align",
+                        "body": r["tex"], "section": r["section"],
+                        "section_title": r["section_title"]})
+        else:
+            envs_hit.add(home)
+            e = envs[home]
+            eqs.append({"label": None, "number": r["number"], "env": e["env"],
+                        "body": r["tex"], "section": e["section"],
+                        "section_title": e["section_title"]})
+    for ei, e in enumerate(envs):
+        if e["labels"] or ei in envs_hit:
             continue
-        num = None
-        nb = norm(e["body"])
-        for r in pool:
-            if norm(r["tex"])[:60] and norm(r["tex"])[:60] in nb:
-                num = r["number"]
-                pool.remove(r)
-                break
-        eqs.append({"label": None, "number": num or "?", "env": e["env"],
+        eqs.append({"label": None, "number": "?", "env": e["env"],
                     "body": e["body"], "section": e["section"],
                     "section_title": e["section_title"]})
     return eqs
@@ -178,7 +198,12 @@ def extract_envs(gp_dir: str) -> list:
     main_path = os.path.join(gp_dir, "graypaper.tex")
     with open(main_path, encoding="utf-8") as f:
         main = f.read()
-    order = re.findall(r"\\input\{(text/[^}]+)\}", main)
+    # \appendix lives in the main file; only \inputs after it are appendix
+    appx_m = APPX_RE.search(main)
+    appx_pos = appx_m.start() if appx_m else len(main)
+    inputs = [(m.group(1), m.start())
+              for m in re.finditer(r"\\input\{(text/[^}]+)\}", main)]
+    order = [p for p, _ in inputs]
 
     def clean_title(t):
         return re.sub(r"\\[a-zA-Z]+(\[[^\]]*\])?(\{[^{}]*\})?", "", t).strip()
@@ -188,7 +213,9 @@ def extract_envs(gp_dir: str) -> list:
     appx = False
     letter = 0
     cur_sec, cur_title = "", ""
-    for path in order:
+    for path, pos in inputs:
+        if pos > appx_pos:
+            appx = True
         with open(os.path.join(gp_dir, path), encoding="utf-8") as f:
             lines = f.read().split("\n")
         i = 0
@@ -246,6 +273,19 @@ def render_body(eq: dict) -> str:
     b = keep_nth_group(b, "mathchoice", 2)
     b = SIZE_CMD.sub("", b)
     b = b.replace("¬", "X")  # ¬ is a letter in GP macro names; MathJax needs [a-zA-Z]
+    b = b.strip()
+    # jambiato row fragments may carry a dangling \begin{...} or \end{...}
+    # left over from splitting the surrounding environment; strip unmatched
+    # ones so the aligned wrapper below stays balanced
+    for env in set(re.findall(r"\\(?:begin|end)\{([a-z*]+)\}", b)):
+        nb = len(re.findall(r"\\begin\{" + re.escape(env) + r"\}", b))
+        ne = len(re.findall(r"\\end\{" + re.escape(env) + r"\}", b))
+        while nb > ne:  # dangling \begin{...} at the start
+            b = re.sub(r"^\\begin\{" + re.escape(env) + r"\}\s*", "", b, count=1)
+            nb -= 1
+        while ne > nb:  # dangling \end{...} at the end
+            b = re.sub(r"\s*\\end\{" + re.escape(env) + r"\}$", "", b, count=1)
+            ne -= 1
     b = b.strip()
     if not b.startswith("\\begin") and ("&" in b or "\\\\" in b):
         b = "\\begin{aligned}" + b + "\\end{aligned}"
